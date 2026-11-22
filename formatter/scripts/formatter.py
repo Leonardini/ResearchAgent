@@ -17,6 +17,7 @@ Needs pandoc (>= 3), latexmk with pdflatex, and PyMuPDF (`pip install pymupdf`).
 """
 import argparse
 import json
+import urllib.parse
 import re
 import unicodedata
 import statistics
@@ -487,6 +488,47 @@ def check_hardcoded_refs(ast):
         found.append(issue("hardcoded-refs", "fix",
                            f"{len(heads)} heading(s) carry hand-written numbers (e.g. \"{heads[0]}\"). Let the "
                            f"build number them, and give each a label.", find=heads[0]))
+    return found
+
+
+SCRIPT_EXT = r"\.(?:py|R|c|cpp|sh|jl|lean|ipynb|rs|go|js|ts|pl|rb|java)"
+# a file name: a stem of at least two characters (so "p.c" or "e.g." never match), optional directories
+SCRIPT_FILE = re.compile(r"(?<![\w/.:-])((?:[\w.-]+/)*)([\w-]{2,}(?:\.[\w-]+)*" + SCRIPT_EXT + r")(?![\w])")
+
+
+def check_script_citations(ast):
+    """The text cites the reproducibility package by DIRECTORY, never by an individual script
+    (the author's rule): `sec5_a3_boundary/`, not `sec5_a3_boundary/circulant_bases.py`. Scripts get
+    renamed, split and merged as the package evolves; a directory is stable and its README says
+    which file does what. Data files the text relies on (a .md or .csv of tables) may stay named.
+    Searched everywhere, front and back matter included (a data-availability statement too), in
+    prose, inline code and link targets."""
+    found, seen = [], set()
+
+    def report(path, name, ctx, sec):
+        key = path + name
+        if key in seen:
+            return
+        seen.add(key)
+        where = f"`{path}`" if path else "the directory that holds it"
+        found.append(issue("script-citations", "propose",
+                           f"The text names the script '{path}{name}': cite the directory instead ({where}), "
+                           f"and let the package's README say which file does what. Context: \"…{ctx}…\"",
+                           find=name, section=sec))
+
+    for sec, _exempt, _kind, inl in text_blocks(ast):
+        text = stringify(inl)
+        for m in SCRIPT_FILE.finditer(text):
+            report(m.group(1), m.group(2), text[max(0, m.start() - 50):m.end() + 30].strip(), sec)
+
+        def visit(node):
+            if node.get("t") == "Link":
+                target = node["c"][2][0]
+                path = urllib.parse.urlparse(target).path
+                base = path.rsplit("/", 1)[-1]
+                if re.fullmatch(r"[\w-]{2,}(?:\.[\w-]+)*" + SCRIPT_EXT, base):
+                    report(path[:len(path) - len(base)].lstrip("/"), base, f"link to {target}", sec)
+        walk(inl, visit)
     return found
 
 
@@ -1598,6 +1640,7 @@ def cmd_check(args):
         issues += check_roadmap_appendices(road)
     issues += check_numbers(ast)
     issues += check_hardcoded_refs(ast)
+    issues += check_script_citations(ast)
     issues += check_unicode_maths(ast)
     issues += check_acronyms(ast)
     issues += check_acronym_long_forms(ast)

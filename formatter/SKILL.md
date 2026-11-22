@@ -1,6 +1,6 @@
 ---
 name: formatter
-description: Check and fix the layout and structure of a scientific manuscript (pandoc Markdown or LaTeX) against the author's formatting conventions. It compiles a private copy and finds tables split across pages, large empty spaces, paragraphs over about 12 lines, short dangling last lines worth trimming, wrapped table rows, overfull or inconsistent mathematics, uncited references, tables and figures, cross-references and headings numbered by hand instead of by label, citation numbers out of order, numbers with more than 5 significant figures, terms used before they are defined, acronyms spelled out again after their definition, leftover placeholders ([REF], TODO, "Figure ?"), software and databases not cited at first mention, the same number stated in two places, untitled sections, sections without subsections, subsection titles that wrap or join two claims with "and", missing section openings and closings, and a missing or incomplete "The rest of this paper is organised as follows" paragraph. Layout problems are fixed mechanically, wording changes are proposed, and everything is marked on an annotated PDF. Use this whenever the user asks to format, typeset-check, polish the layout of, tighten, shorten, or prepare a paper for submission, mentions page breaks, floats, cross-references, labels, renumbering or reordering sections or appendices, overfull boxes, widows or orphans, citation order or numbering, the roadmap paragraph or section transitions, or asks whether a manuscript follows their conventions.
+description: Check and fix the layout and structure of a scientific manuscript (pandoc Markdown or LaTeX) against the author's formatting conventions. It compiles a private copy and finds tables split across pages, large empty spaces, paragraphs over about 12 lines, short dangling last lines worth trimming, wrapped table rows, overfull or inconsistent mathematics, uncited references, tables and figures, cross-references and headings numbered by hand instead of by label, citation numbers out of order, numbers with more than 5 significant figures, terms used before they are defined, acronyms spelled out again after their definition, leftover placeholders ([REF], TODO, "Figure ?"), scripts cited by name instead of their directory, software and databases not cited at first mention, the same number stated in two places, untitled sections, sections without subsections, subsection titles that wrap or join two claims with "and", missing section openings and closings, and a missing or incomplete "The rest of this paper is organised as follows" paragraph. Layout problems are fixed mechanically, wording changes are proposed, and everything is marked on an annotated PDF. Use this whenever the user asks to format, typeset-check, polish the layout of, tighten, shorten, or prepare a paper for submission, mentions page breaks, floats, cross-references, labels, renumbering or reordering sections or appendices, overfull boxes, widows or orphans, citation order or numbering, the roadmap paragraph or section transitions, or asks whether a manuscript follows their conventions.
 ---
 
 # Formatter
@@ -26,6 +26,7 @@ if the user seems to expect them here.
 | Mathematics renders consistently: nothing sticks into the margin, no Unicode maths in prose, no raw markup in the PDF, one notation per object | script + agent | fix / propose / review |
 | Every reference cited; numbers increase in order of first citation and inside each bracket; references carry topic symbols and a legend. Author-year papers: every entry cited, every citation has an entry | script (PDF; author-year from the source) | fix / propose / review |
 | Every table and figure referred to in the text | script (PDF) | propose |
+| The reproducibility package is cited by directory, never by an individual script (`sec5_a3_boundary/`, not `sec5_a3_boundary/check.py`); data files may stay named | script (source, links included) | propose |
 | Every section, subsection, appendix, figure, table, theorem-like statement, algorithm, numbered equation and reference is cited by label, never by a hand-written number, and headings carry no hand-written numbers | script (source) | fix |
 | At most 5 significant figures; large numbers exact only when exactness matters | script finds, agent judges | propose |
 | No paragraph over about 12 lines (13-14 lines only if it holds more than one idea) | script (PDF) | propose / review |
@@ -218,6 +219,12 @@ theoretical results imply" cut to "the theory imply" is wrong; "the theory impli
   title that wraps but states one claim is shortened instead. This applies to subsections, not to
   top-level sections, whose titles a journal sometimes fixes ("Declaration of competing
   interest").
+- **Script named in the text** (`script-citations`): the author's rule is to cite the
+  reproducibility package by directory only, so that renaming, splitting or merging scripts never
+  makes the paper stale; the package's README says which file does what. Propose replacing
+  `dir/foo.py` with `dir/` (and "the script `foo.py` beside it" with "a script beside it"). A data
+  file the text relies on (a `.md` or `.csv` of tables) may stay named. Check the page count after
+  the change, since a shorter path can move a line.
 - **Uncited table or figure**: propose the sentence where it should be referred to.
 - **Uncited reference**: cite it where it belongs, or remove it from the bibliography.
 
