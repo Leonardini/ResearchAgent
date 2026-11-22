@@ -246,6 +246,13 @@ theoretical results imply" cut to "the theory imply" is wrong; "the theory impli
   has one name ("ten cores" in one caption, "10 threads" in another); and that captions and
   table headers use no working labels the text never defines ("arm"). Generated tables (between
   sync markers, or written by a script) are fixed in their generator, not in the paper: say so.
+- **Tense consistency** (soft requirement, propose only): within one passage that surveys prior
+  work, the verbs describing what each cited work does share one tense, usually the present
+  ("Gilboa (1990) asks … and gives", "Havet and Thomassé (2000) introduce"), not a mix of
+  "showed", "prove" and "introduced". Read each related-work paragraph and each run of
+  citations in the introduction, and propose the changes that bring the minority tense in line
+  with the majority. Narrative history (how the authors came to the problem) and a dated
+  sequence of events can keep the past tense; say so rather than proposing a change.
 - **Structure**: from `review_material.headings`, check that the experimental setup (hardware,
   software, instances, metrics) has its own section, separate from the experiments; that
   each experiment subsection title states its conclusion; and that the main text states
