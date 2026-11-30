@@ -22,6 +22,7 @@ if the user seems to expect them here.
 |---|---|---|
 | No table split across two pages | script (PDF) | fix |
 | No large empty areas | script (PDF) | fix |
+| No link broken across two lines: a split URL is easy to break when copied out of the PDF | script (PDF) | propose |
 | Table rows never wrap | script (TeX column types) | fix |
 | Mathematics renders consistently: nothing sticks into the margin, no Unicode maths in prose, no raw markup in the PDF, one notation per object | script + agent | fix / propose / review |
 | Every reference cited; numbers increase in order of first citation and inside each bracket; references carry topic symbols and a legend. Author-year papers: every entry cited, every citation has an entry | script (PDF; author-year from the source) | fix / propose / review |

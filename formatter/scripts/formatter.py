@@ -1148,6 +1148,52 @@ def _span_rect(para, pno=None):
             max(r["bbox"][2] for r in rows), max(r["bbox"][3] for r in rows)]
 
 
+# A URL that continues on the next line.  Not a matter of taste: a split link is easy to break
+# when it is copied out of the PDF, and some readers and editors will not re-join it.
+URL_TAIL = re.compile(r"(?:https?://|www\.|doi\.org/|arxiv\.org/)\S*$", re.I)
+# Characters a URL continues from.  STRONG ones almost never end a line of prose; "." and ":"
+# are WEAK, because a URL at the end of a sentence ends in a full stop that belongs to the
+# sentence, not to the address.
+URL_STRONG = re.compile(r"[/\-_?&=#%~+]$")
+URL_WEAK = re.compile(r"[.:]$")
+URL_TOKEN = re.compile(r"^[\w\-._~:/?#\[\]@!$&'()*+,;=%]{3,}$")
+
+
+def looks_resumed(next_text):
+    """Does the next line BEGIN with something that could be the rest of an address?"""
+    first = next_text.split()[0] if next_text.split() else ""
+    return bool(URL_TOKEN.match(first)) and any(c in first for c in "/.?=&#")
+
+
+def check_split_links(layout):
+    """A link broken across two lines.
+
+    Checked on the rendered PDF rather than the source, because whether a URL fits is a
+    typesetting outcome: the same \\url{} may sit on one line in one build and split in the
+    next.  Two signals, and the first is near-certain on its own - a line that ends in a URL
+    character the address continues from.
+    """
+    found = []
+    for pno, p in enumerate(layout.pages):
+        rows = [r for r in p["rows"] if r["kind"] != "footer"]
+        for r, nxt in zip(rows, rows[1:]):
+            text = (r.get("text") or "").rstrip()
+            tail = URL_TAIL.search(text)
+            if not tail:
+                continue
+            resumed = looks_resumed((nxt.get("text") or "").lstrip())
+            if not (URL_STRONG.search(text) or (URL_WEAK.search(text) and resumed) or resumed):
+                continue
+            shown = tail.group(0)[-48:]
+            found.append(issue(
+                "split-link", "propose",
+                f"the link ending \u2026{shown} continues on the next line. Keep it whole: reword so it "
+                f"starts a line, shorten the surrounding sentence, or let the line break before it "
+                f"(an \\mbox around the link, with \\sloppy on the paragraph).",
+                page=pno + 1, rect=list(r["bbox"])))
+    return found
+
+
 def check_space(layout):
     """Large empty areas inside the text frame (not on the last page)."""
     found = []
@@ -1653,6 +1699,7 @@ def cmd_check(args):
     issues += notes
     issues += check_paragraphs(layout, args.max_lines, args.hard_max_lines, args.min_trim_lines)
     issues += check_space(layout)
+    issues += check_split_links(layout)
     issues += check_tables(layout, tex_text)
     cit, _ = check_citations(layout)
     author_year = check_author_year(ast)
