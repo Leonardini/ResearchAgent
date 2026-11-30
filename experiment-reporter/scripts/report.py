@@ -23,6 +23,9 @@ Commands
                                                record an earlier result that is not rerun
   report.py check                              validate the registry and stop
 
+A family may carry a go/no-go plan (success and failure criteria and a budget, written by the
+go-no-go skill's gonogo.py); the report then opens with one verdict line per family.
+
 Winner logic.  Every value is an interval: a finished value is exact; a running (or stopped)
 value of a measure that only grows (elapsed time, nodes, peak memory) is a lower bound; a
 snapshot of a running run (current RSS) bounds nothing.  A row is the decided best when its
@@ -35,6 +38,7 @@ import fcntl
 import hashlib
 import json
 import math
+import operator
 import os
 import re
 import shlex
@@ -49,7 +53,8 @@ STATE_NAME = ".last_report.json"
 DEFAULT_CATEGORY_RATIO = 10.0   # a single-run ratio below this is not a measurement (triplicate rule)
 DEFAULT_STALL_MINUTES = 30.0
 TAIL_BLOCK = 1 << 20
-
+TRANSLATOR = {"<=": operator.le, "<": operator.lt, ">=": operator.ge, ">": operator.gt}
+OPS = tuple(TRANSLATOR)
 
 class RegistryError(Exception):
     pass
@@ -138,6 +143,8 @@ def validate(reg):
             fail(f"family {f['id']}: {sorted(both)} listed as both contrast and minor")
         if "done_regex" in f:
             re.compile(f["done_regex"], re.M)
+        if "plan" in f:
+            validate_plan(f)
     ids = set()
     for r in reg["runs"]:
         if "id" not in r or "family" not in r:
@@ -155,6 +162,282 @@ def validate(reg):
             for k in ("command", "log", "started"):
                 if k not in r:
                     fail(f"run {r['id']}: a process run needs '{k}' (use register)")
+
+
+# ---------------------------------------------------------------- go/no-go plans
+# A family may carry a plan (written by the go-no-go skill's gonogo.py): the success criteria
+# (all must hold for adoption), the failure criteria (any one tables it) and a budget (or,
+# when the user decided the trial has none, an empty budget with the reason in no_budget).  A
+# criterion is {"measure", "op", "value"} with an optional "of": "ref" (value is then a factor
+# of the reference row's value), or {"finishes": true} (success only: the run reached done).
+
+BUDGET_KEYS = ("run_hours", "rss_gb")
+OUTCOMES = ("adopted", "tabled")
+
+
+def region(c):
+    """the values meeting criterion c, as (lo, lo_closed, hi, hi_closed)"""
+    v, op = c["value"], c["op"]
+    return {"<=": (-math.inf, False, v, True), "<": (-math.inf, False, v, False),
+            ">=": (v, True, math.inf, False), ">": (v, False, math.inf, False)}[op]
+
+
+def intersect(a, b):
+    lo = max((a[0], not a[1]), (b[0], not b[1]))     # the larger lower end; open wins a tie
+    hi = min((a[2], a[3]), (b[2], b[3]))             # the smaller upper end; open wins a tie
+    return (lo[0], not lo[1], hi[0], hi[1])
+
+
+def nonempty(r):
+    return r[0] < r[2] or (r[0] == r[2] and r[1] and r[3])
+
+
+def validate_plan(f):
+    p, fid = f["plan"], f["id"]
+    for k in ("set", "success", "failure", "budget"):
+        if k not in p:
+            fail(f"family {fid}: the plan has no '{k}'")
+    names = {m["name"] for m in f["measures"]}
+    for side in ("success", "failure"):
+        if not isinstance(p[side], list) or not p[side]:
+            fail(f"family {fid}: the plan's {side} criteria must be a non-empty list")
+        for c in p[side]:
+            if c.get("finishes"):
+                if side == "failure" or set(c) != {"finishes"}:
+                    fail(f"family {fid}: 'finishes' is a success criterion on its own: {c}")
+                continue
+            if c.get("measure") not in names:
+                fail(f"family {fid}: plan criterion on unknown measure {c.get('measure')!r} "
+                     f"(measures: {', '.join(sorted(names))})")
+            if c.get("op") not in OPS or not isinstance(c.get("value"), (int, float)):
+                fail(f"family {fid}: a criterion needs op in {OPS} and a numeric value: {c}")
+            if "of" in c and (c["of"] != "ref" or c["value"] <= 0):
+                fail(f"family {fid}: a relative criterion needs of = 'ref' and a positive factor: {c}")
+    # a value meeting a failure criterion must not also meet every success criterion on the
+    # same measure (compared on the same scale): the plan would contradict itself
+    for c in p["failure"]:
+        same = [s for s in p["success"] if not s.get("finishes") and s["measure"] == c["measure"]
+                and s.get("of") == c.get("of")]
+        if same:
+            r = region(c)
+            for s in same:
+                r = intersect(r, region(s))
+            if nonempty(r):
+                fail(f"family {fid}: a {c['measure']} value can meet both the success criteria and "
+                     f"the failure criterion {fmt_criterion(c)}")
+    b = p["budget"]
+    if not isinstance(b, dict) or set(b) - set(BUDGET_KEYS):
+        fail(f"family {fid}: the budget sets one or both of {BUDGET_KEYS}: {b}")
+    # a trial may deliberately have no budget (e.g. it runs on a machine whose time is free);
+    # that is recorded as an empty budget together with the user's reason, never as a silence
+    waived = p.get("no_budget")
+    if not b and not (isinstance(waived, str) and waived.strip()):
+        fail(f"family {fid}: the budget sets one or both of {BUDGET_KEYS}, or no_budget gives "
+             f"the reason the trial has none")
+    if b and waived is not None:
+        fail(f"family {fid}: the plan has both a budget {b} and no_budget")
+    if any(not isinstance(v, (int, float)) or v <= 0 for v in b.values()):
+        fail(f"family {fid}: budget values must be positive numbers: {b}")
+    if p.get("require", "any") not in ("any", "all"):
+        fail(f"family {fid}: the plan's require is 'any' or 'all'")
+    if not isinstance(p.get("include_reference", False), bool):
+        fail(f"family {fid}: include_reference is true or false")
+    if not isinstance(p.get("subject", {}), dict):
+        fail(f"family {fid}: the plan's subject is a parameter -> value map")
+    if "decision" in p and p["decision"].get("outcome") not in OUTCOMES:
+        fail(f"family {fid}: a decision's outcome is one of {OUTCOMES}")
+
+
+def criterion_verdict(value, op, threshold):
+    """Judge `value op threshold` when both are only known to lie in intervals.
+
+    value, threshold: (lo, hi) pairs with lo <= hi; either end may be -math.inf or math.inf.
+        A finished count is (v, v); a running count is (v, math.inf), since it can only grow;
+        a value not known at all is (-math.inf, math.inf).
+    op: one of "<=", "<", ">=", ">".
+
+    Returns "met" if the comparison holds for every value in `value` against every value in
+    `threshold`, "failed" if it holds for none of them, and "open" otherwise.
+    """
+
+    v_lo, v_hi = value
+    t_lo, t_hi = threshold
+    oper = TRANSLATOR[op]
+    high_vs_low, low_vs_high = oper(v_hi, t_lo), oper(v_lo, t_hi)
+    less = op.startswith("<")
+    met    =     (high_vs_low if less else low_vs_high)
+    failed = not (low_vs_high if less else high_vs_low)
+    return "met" if met else "failed" if failed else "open"
+
+
+def fmt_criterion(c, fam=None):
+    if c.get("finishes"):
+        return "finishes"
+    m = next((m for m in fam["measures"] if m["name"] == c["measure"]), {}) if fam else {}
+    if c.get("of") == "ref":
+        return f"{c['measure']} {c['op']} {c['value']:g} × ref"
+    return f"{c['measure']} {c['op']} {fmt_value((c['value'],) * 3 + ('exact',), m) if m else c['value']}"
+
+
+def run_elapsed(run, procs):
+    """seconds a process run has used: to now while it runs, to its log's last write after"""
+    p = procs.get(run.get("pid"))
+    if p is not None and p["command"] == run["command"]:
+        return p["etime"], True
+    return Path(run["log"]).stat().st_mtime - datetime.fromisoformat(run["started"]).timestamp(), False
+
+
+def budget_runs(plan, runs, procs):
+    """the process runs the budget covers: those still going when the plan was set, and every
+    one started since.  Runs that had ended before the plan are history, like recorded runs."""
+    t_set = datetime.fromisoformat(plan["set"]).timestamp()
+    out = []
+    for r in runs:
+        if "recorded" in r:
+            continue
+        el, alive = run_elapsed(r, procs)
+        start = datetime.fromisoformat(r["started"]).timestamp()
+        if start >= t_set or alive or start + el >= t_set:
+            out.append((r, el, alive))
+    return out
+
+
+def row_verdict(plan, fam, row, ref):
+    """success / failure / neither / conflict / open for one candidate row, and the criteria
+    that decided it"""
+    def judge_one(c):
+        if c.get("finishes"):
+            st = row["status"]
+            return ("met" if st in ("done", "recorded") else "failed" if st == "stopped" else "open"), None
+        v = row["values"].get(c["measure"])
+        val = (-math.inf, math.inf) if v is None else (v[1], v[2])
+        if c.get("of") == "ref":
+            rv = ref["values"].get(c["measure"])
+            thr = (-math.inf, math.inf) if rv is None else (c["value"] * rv[1], c["value"] * rv[2])
+        else:
+            thr = (c["value"], c["value"])
+        verdict = criterion_verdict(val, c["op"], thr)
+        if verdict not in ("met", "failed", "open"):
+            fail(f"criterion_verdict returned {verdict!r}, not met / failed / open")
+        return verdict, (v, thr)
+    succ = [(c, *judge_one(c)) for c in plan["success"]]
+    flr = [(c, *judge_one(c)) for c in plan["failure"]]
+    s_met = all(s[1] == "met" for s in succ)
+    f_met = [f for f in flr if f[1] == "met"]
+    if s_met and f_met:
+        return "conflict", succ + f_met
+    if s_met:
+        return "success", succ
+    if f_met:
+        return "failure", f_met
+    if any(s[1] == "failed" for s in succ) and all(f[1] == "failed" for f in flr):
+        return "neither", [s for s in succ if s[1] == "failed"]
+    return "open", []
+
+
+def single_run_caveat(fam, row, ref, deciding):
+    """† for a verdict resting on a ratio to the reference from fewer than 3 runs a side, by
+    a margin under the family's category ratio (the triplicate rule)"""
+    if min(row.get("n", 1), ref.get("n", 1)) >= 3:
+        return False
+    for c, _, ev in deciding:
+        if c.get("of") != "ref" or ev is None or ev[0] is None:
+            continue
+        rv = ref["values"].get(c["measure"])
+        a, b = ev[0][0], rv[0] if rv else None
+        if a and b:
+            ratio = max(a / b, b / a)
+            if ratio < fam.get("category_ratio", DEFAULT_CATEGORY_RATIO):
+                return True
+    return False
+
+
+def plan_status(fam, runs, rows, procs):
+    """{verdict, rows, caveat, used_h, rss, due, line}: the plan judged against the table rows"""
+    plan = fam["plan"]
+    ref = rows[0]
+    subj = plan.get("subject", {})
+    pool = rows if plan.get("include_reference") else rows[1:]
+    cands = [r for r in pool if all(r["params"].get(k) == str(v) for k, v in subj.items())]
+    per = [(r, *row_verdict(plan, fam, r, ref)) for r in cands]
+    covered = budget_runs(plan, runs, procs)
+    used_h = sum(el for _, el, _ in covered) / 3600
+    live_rss = [procs[r["pid"]]["rss_kb"] / 2**20 for r, _, alive in covered if alive]
+    b = plan["budget"]
+    spent = "run_hours" in b and used_h >= b["run_hours"]
+    over_rss = "rss_gb" in b and live_rss and max(live_rss) > b["rss_gb"]
+    verdicts = [v for _, v, _ in per]
+    if not per:
+        verdict, which = "no candidate run yet", []
+    elif plan.get("require") == "all":
+        # every candidate must succeed: one failure (or conflict) decides against the plan
+        bad = next((v for v in ("failure", "conflict", "neither") if v in verdicts), None)
+        if all(v == "success" for v in verdicts):
+            verdict, which = "success", per
+        elif bad in ("failure", "conflict"):
+            verdict, which = bad, [x for x in per if x[1] == bad]
+        elif "open" in verdicts:
+            verdict, which = ("budget spent, undecided" if spent else "open"), []
+        else:
+            verdict, which = "neither", [x for x in per if x[1] == "neither"]
+    elif "success" in verdicts:
+        verdict, which = "success", [x for x in per if x[1] == "success"]
+    elif "open" in verdicts:
+        verdict, which = ("budget spent, undecided" if spent else "open"), []
+    else:
+        verdict = next(v for v in ("conflict", "neither", "failure") if v in verdicts)
+        which = [x for x in per if x[1] == verdict]
+    caveat = any(single_run_caveat(fam, r, ref, d) for r, _, d in which)
+    bits = []
+    if "run_hours" in b:
+        bits.append(f"budget {used_h:.1f} of {b['run_hours']:g} run-h ({100 * used_h / b['run_hours']:.0f}%)")
+    if "rss_gb" in b:
+        bits.append(f"RSS {max(live_rss):.1f} of {b['rss_gb']:g} GB" if live_rss else f"RSS cap {b['rss_gb']:g} GB")
+    if not b:
+        bits.append("no budget")
+    head = verdict
+    if which:
+        ev = []
+        for r, _, d in which:
+            parts = []
+            for c, _, e in d:
+                if e is None:
+                    parts.append(fmt_criterion(c))
+                    continue
+                m = next(m for m in fam["measures"] if m["name"] == c["measure"])
+                thr = fmt_criterion(c, fam).split(" ", 1)[1]           # "<= 0.5 × ref"
+                if c.get("of") == "ref" and e[1][0] > -math.inf:
+                    lo, hi = e[1]
+                    thr += " = " + ("" if lo == hi else "≥ ") + fmt_value((lo, lo, lo, "exact"), m)
+                parts.append(f"{c['measure']} {fmt_value(e[0], m)} vs {thr}")
+            ev.append(f"{r['id']}: {'; '.join(parts)}")
+        head += " (" + " | ".join(ev) + ")"
+    if caveat:
+        head += " †"
+    if verdict in ("open", "no candidate run yet"):
+        head += (" — success" + (" on every candidate" if plan.get("require") == "all" else "") + ": " + ", ".join(fmt_criterion(c, fam) for c in plan["success"])
+                 + "; failure: " + " or ".join(fmt_criterion(c, fam) for c in plan["failure"]))
+    flags = []
+    if over_rss:
+        flags.append("**over the memory cap**")
+    if spent and verdict != "success":
+        flags.append("**budget spent**")
+    elif "run_hours" in b and used_h >= 0.8 * b["run_hours"] and verdict == "open":
+        flags.append("budget 80% used")
+    dec = plan.get("decision")
+    due = dec is None and verdict not in ("open", "no candidate run yet")
+    if dec:
+        against = (dec["outcome"] == "adopted") != (dec["verdict"] == "success")
+        flags.append(f"{dec['outcome']} {dec['at'][:10]}"
+                     + (f", against the plan's verdict ({dec['verdict']})" if against else ""))
+    elif due:
+        flags.append("**decision due: adopt or table**")
+    if plan.get("set_with_runs"):
+        flags.append(f"plan set while {len(plan['set_with_runs'])} run(s) were going")
+    if plan.get("amendments"):
+        flags.append(f"amended {len(plan['amendments'])}×")
+    line = f"- **{fam['id']}**: {head} · " + " · ".join(bits + flags)
+    return {"verdict": verdict, "which": which, "caveat": caveat, "used_h": used_h, "due": due, "line": line}
 
 
 # ---------------------------------------------------------------- processes
@@ -235,23 +518,30 @@ def parse_command(run, fam):
     else:
         toks = toks[1:]
     names = fam.get("positional_names", [])
-    params, pos, i = {}, 0, 0
+    params, pos, i, lastValued = {}, 0, 0, None
     while i < len(toks):
         t = toks[i]
         if t in (">", "2>", ">>", "2>>", "|", "&"):
             break
         if t.startswith("--"):
             key, eq, val = t[2:].partition("=")
+            lastValued = None
             if eq:
                 params[key] = val
             elif i + 1 < len(toks) and not toks[i + 1].startswith("--") and toks[i + 1] not in (">", "2>"):
                 params[key] = toks[i + 1]
+                lastValued = key
                 i += 1
             else:
                 params[key] = "on"
+        elif names and pos >= len(names) and lastValued is not None:
+            # every declared positional is filled, so a bare token right after an option's value is a further value
+            # of that option (argparse nargs="+", e.g. --seed-cuts A B), not a new positional
+            params[lastValued] += " " + t
         else:
             params[names[pos] if pos < len(names) else f"arg{pos + 1}"] = t
             pos += 1
+            lastValued = None
         i += 1
     return params
 
@@ -556,6 +846,7 @@ def report(regpath, show_all=False, only=None, since=None):
     any_running = False
     registered_cmds = {r["command"] for r in reg["runs"] if "command" in r}
     retired, stamps = [], {}
+    plan_lines, no_plan, due_hidden = [], [], []
     for fam in reg["families"]:
         runs = [r for r in reg["runs"] if r["family"] == fam["id"]]
         if only and fam["id"] not in only:
@@ -568,18 +859,44 @@ def report(regpath, show_all=False, only=None, since=None):
             continue
         live = any(procs.get(r.get("pid"), {}).get("command") == r.get("command") for r in runs)
         if fam.get("closed") and not live and not override:
+            if "plan" in fam:
+                _, rows = family_report(fam, runs, procs, now, {}, {})
+                if plan_status(fam, runs, rows, procs)["due"]:
+                    due_hidden.append(fam["id"])
             continue
         out, rows = family_report(fam, runs, procs, now, state, new_state)
-        if any(r["status"] == "running" for r in rows):
+        ps = plan_status(fam, runs, rows, procs) if "plan" in fam else None
+        running = any(r["status"] == "running" for r in rows)
+        if running:
             any_running = True
         else:
             # every run has ended: show this final state once, then retire the family
             fp = fingerprint(out)
             if fam.get("last_reported", {}).get("state") == fp and not override:
                 retired.append(fam["id"])
+                if ps and ps["due"]:
+                    due_hidden.append(fam["id"])
                 continue
             stamps[fam["id"]] = {"state": fp, "at": datetime.now().isoformat(timespec="seconds")}
+        if ps:
+            plan_lines.append(ps)
+        elif running:
+            no_plan.append(fam["id"])
         lines += out + [""]
+    # the go/no-go summary goes first, once per report
+    head = []
+    if plan_lines or no_plan or due_hidden:
+        head.append("**Go/no-go** (verdicts against each family's plan; the plans in full: `gonogo.py show`)")
+        head += [ps["line"] for ps in plan_lines]
+        if due_hidden:
+            head.append(f"- Decision still due on retired or closed families: {', '.join(due_hidden)}.")
+        if no_plan:
+            head.append(f"- Running with no go/no-go plan: {', '.join(no_plan)}.")
+        if any(ps["caveat"] for ps in plan_lines):
+            head.append("- † rests on a ratio from fewer than 3 runs a side: a single-run result, "
+                        "not yet a measurement.")
+        head.append("")
+    lines[2:2] = head
     for r in reg["runs"]:
         p = procs.get(r.get("pid"))
         if p and p["command"] == r.get("command"):

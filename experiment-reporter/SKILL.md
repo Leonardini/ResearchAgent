@@ -109,6 +109,16 @@ report). Do not rerun it to fill a table row.
    registry's `watch` list but are not registered, register each one in its family. If its
    question is unclear, say what the job is and ask.
 
+### The go/no-go summary
+
+When any family shown has a plan (set with the go-no-go skill), the report opens with a
+**Go/no-go** block of one line per family. Each line gives the verdict against the family's
+success and failure criteria (success, failure, neither, conflict, open, budget spent), the
+evidence, the budget used, and **decision due** once a verdict is reached and the user has not
+yet decided. It also lists running families with no plan, and retired families whose decision
+is still due. Paste it with the rest. When a decision is due, or a running family has no plan,
+follow the go-no-go skill. Do not decide for the user.
+
 Keep the table narrow enough not to wrap in a terminal. Use short run ids, and leave out a
 measure that the current question does not need.
 
@@ -174,6 +184,10 @@ last report except elapsed time, say so in one line under the table.
     that state changes;
   - `--all`, `--family` and `--since` show retired families, and an unknown family stops the
     report;
-  - a broken registry stops the report.
+  - a broken registry stops the report;
+  - go/no-go plans: the criterion judge's known answers, a failure decided while a run is
+    still going, success only once it finishes, neither, budget spent, the freeze, amendments,
+    decisions against the verdict, `--require any` against `all`, and contradictory plans
+    refused.
   
   Run it after any change to `report.py`.

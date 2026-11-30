@@ -69,7 +69,43 @@
 | `stall_minutes` | a running run whose log has not been written for this long is marked **silent** (default 30) |
 | `category_ratio` | a decided difference from fewer than 3 runs a side, by a ratio below this, is marked † (default 10) |
 | `closed` | true hides the family once none of its runs is running, without the final showing that retirement gives |
+| `plan` | optional; the go/no-go plan, written by the go-no-go skill's `gonogo.py`. See "Plan" below |
 | `last_reported` | written by `report.py`, not by hand: `{"state": <fingerprint>, "at": <ISO time>}` of the final state last shown. While the fingerprint matches, routine reports skip the family. Delete it to show the family again in the next routine report |
+
+## Plan
+
+Written by `gonogo.py set` (go-no-go skill) and judged at the start of every report.
+
+```json
+"plan": {
+  "set": "2026-11-11T11:30:00",
+  "success": [{"measure": "nodes", "op": "<=", "value": 0.5, "of": "ref"}, {"finishes": true}],
+  "failure": [{"measure": "nodes", "op": ">", "value": 1, "of": "ref"}],
+  "budget": {"run_hours": 4, "rss_gb": 6},
+  "require": "any",
+  "subject": {"minor-rounds": "10"},
+  "adopt": "minor rounds 10 become the root-sequence default",
+  "table": "drop 2x2 minors from the root sequence",
+  "set_with_runs": ["m68-minors10"],
+  "amendments": [{"at": "…", "reason": "…", "runs_so_far": 2, "previous": {"budget": {"run_hours": 3}}}],
+  "decision": {"outcome": "tabled", "at": "…", "verdict": "failure", "note": "…"}
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `set` | when the plan was written. Runs that had ended before it are history and do not count against the budget |
+| `success` | criteria that must all hold. A criterion is `{measure, op, value}` with op `<=`, `<`, `>=` or `>`, the value in the measure's displayed unit (seconds for elapsed time); with `"of": "ref"` the value is a factor of the reference row's value. `{"finishes": true}` means the run reached `done_regex` (a recorded run counts as finished) |
+| `failure` | criteria of which any one is enough. No value of a measure may meet both a failure criterion and every success criterion on that measure: the plan is refused |
+| `budget` | `run_hours` (elapsed time summed over the runs that were going when the plan was set or started since; recorded runs cost nothing) and/or `rss_gb` (resident memory cap per running run). Empty (`{}`) only together with `no_budget` |
+| `no_budget` | written by `set --no-budget REASON`: the user decided the trial has no budget, and why (e.g. it runs on a machine whose time is free). The plan then never reaches "budget spent", and its report line says "no budget". A plan may not have both a budget and `no_budget` |
+| `require` | `any` (default): success on one candidate row is success. `all`: every candidate must succeed, and one failure is a failure |
+| `include_reference` | true makes the reference row a candidate too (a question over instances rather than settings) |
+| `subject` | parameter → value; the candidates are the rows with these values. Default: every row but the reference |
+| `adopt`, `table` | what each outcome means in the workflow, in words |
+| `set_with_runs` | written by `set`: runs already going when the plan was set |
+| `amendments` | written by `amend`: each change, with the previous values, the reason and the runs counted so far |
+| `decision` | written by `decide`: the user's outcome (`adopted` or `tabled`) and the verdict it was taken on |
 
 ## Measure
 

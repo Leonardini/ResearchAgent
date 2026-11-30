@@ -307,6 +307,13 @@ What makes a good assessment:
   from several sources.
 - **A multi-key citation** `[@a; @b]` gets an assessment under each key. Each key is judged
   on whether it supports the claim (or the part of it the sentence attributes to it).
+- **Rank attribution problems by harm (the user's rule).** A missing attribution (the draft
+  presents as its own a result that is already known, i.e. a rediscovery) and an incorrect one
+  (credit given to the wrong work, or the draft's own result credited to a cited work) are real
+  errors: report them first and fix them. An *extra* attribution, a closely related work cited
+  alongside the right one, is acceptable: record its verdict honestly, but do not propose
+  removing it unless the cited work is unrelated to the claim. When applying fixes, skip pure
+  nitpicks and concentrate on credit that is missing or wrong.
 - **Match the strength.** If the draft says "proved" and the source says "conjectured" or
   "observed in simulations", that is partial. If the draft says "always" and the source
   shows "for n <= 8", that is partial too. Numbers, directions of effect, and the

@@ -1,7 +1,8 @@
 # Research agent skills
 
-Eight skills for research with Claude Code: seven for writing and checking scientific papers,
-and one for reporting on running experiments. They also work in Codex (see "Installing in
+Nine skills for research with Claude Code: seven for writing and checking scientific papers,
+and two for running experiments: one reports on them, the other sets beforehand what result
+would make an idea worth adopting or tabling, and a budget for finding out. They also work in Codex (see "Installing in
 Codex"), where only the Illustrator has been tested.
 
 | Skill | What it does |
@@ -14,6 +15,7 @@ Codex"), where only the Illustrator has been tested.
 | `illustrator` | Creates static figures for a manuscript's main results, with scripts that regenerate them |
 | `demonstrator` | Builds an animated step-by-step demonstration of a method on a small example |
 | `experiment-reporter` | Reports on running experiments as a table comparing each run with earlier settings: parameters, the contrast tested, measures such as time, memory or tree size, and which setting is better once that is decided |
+| `go-no-go` | Before an experiment family starts, agrees what result would make the idea worth adopting, what would make it worth tabling, and a run-hours budget; the experiment-reporter then opens each report with the verdict against that plan |
 
 ## Installing in Claude Code
 
@@ -24,7 +26,7 @@ repository and link each skill folder into that directory:
 git clone https://github.com/Leonardini/ResearchAgent.git
 cd ResearchAgent
 mkdir -p ~/.claude/skills
-for s in demonstrator experiment-reporter formatter illustrator lit-reviewer peer-reviewer referencer scientific-humanizer; do
+for s in demonstrator experiment-reporter formatter go-no-go illustrator lit-reviewer peer-reviewer referencer scientific-humanizer; do
   ln -s "$PWD/$s" ~/.claude/skills/$s
 done
 ```
@@ -85,7 +87,8 @@ All the helper scripts need Python 3. Beyond that:
 | `demonstrator` | Chrome or Chromium and ffmpeg, to export the animation as MP4 or GIF |
 | `illustrator` | Matplotlib, for the figure scripts it writes |
 | `lit-reviewer` | Network access to OpenAlex and arXiv; an OpenAlex API key (`OPENALEX_API_KEY`) is optional |
-| `scientific-humanizer`, `peer-reviewer` | Nothing beyond Python |
+| `go-no-go` | The `experiment-reporter` skill installed beside it (its script imports the reporter's) |
+| `scientific-humanizer`, `peer-reviewer`, `experiment-reporter` | Nothing beyond Python |
 
 Some skills use optional connectors (Undermind, Firecrawl) when they are available and work
 without them.
