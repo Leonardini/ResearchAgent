@@ -1101,6 +1101,338 @@ def notice_text(r):
     return " and ".join(kinds) + (f" ({', '.join(links)})" if links else "")
 
 
+# ---------------------------------------------------------------------------------------
+# Reference existence and metadata consistency.
+#
+# A citation makes two claims: that the cited work SAYS what the sentence uses it for, and
+# that the work EXISTS as the bibliography describes it. Everything above checks the first.
+# The second cannot be read off the download results, because a fabricated reference and a
+# real paper behind a paywall both end as "full text not retrieved" -- the same grey status
+# -- and that is exactly the pair a reader needs told apart. `verify` asks the scholarly
+# indexes instead: existence is judged by Crossref and OpenAlex, support by the text, and
+# the two are never merged into one signal.
+
+REF_STATUSES = ("ref-error", "ref-not-found", "ref-mismatch", "ref-inconsistent", "ref-ok")
+REF_TEXT = {
+    "ref-ok": "exists, metadata agrees",
+    "ref-inconsistent": "exists, publication details differ",
+    "ref-mismatch": "exists, but it is a different work from the one described",
+    "ref-not-found": "no such work in any index",
+    "ref-error": "could not be checked",
+}
+REF_COLOUR = {"ref-ok": "ok", "ref-inconsistent": "partial", "ref-mismatch": "bad",
+              "ref-not-found": "bad", "ref-error": "open"}
+# A search hit is the cited work only if this fraction of the title's significant words
+# occur in the hit's title. Below it the hit is a different paper, not a typo.
+TITLE_WORD_OVERLAP = 0.8
+# Candidates to examine per index search. Both indexes rank by relevance, so the cited work
+# is among the first few or is not there at all.
+SEARCH_HITS = 5
+# Entry types the indexes cover poorly. A miss on one of these is reported as unchecked and
+# never as a fabrication: Crossref holds few books and almost no software.
+THINLY_INDEXED = ("book", "chapter", "thesis", "report", "manual", "software", "webpage",
+                  "dataset", "entry-encyclopedia", "standard", "patent", "speech")
+# Fields whose disagreement means the entry describes a DIFFERENT work. The rest are
+# publication details, which are abbreviated, revised or mistyped without the work changing.
+MAJOR_FIELDS = ("title", "first author", "DOI")
+
+
+def sig_words(s):
+    """The significant words of a title: lower case, unpunctuated, nothing short."""
+    return [w for w in re.findall(r"\w+", normalise(s or "")) if len(w) > 3]
+
+
+def title_overlap(a, b):
+    """The fraction of a's significant words that occur in b, or None when a has none of
+    them ("On the BME problem"), since such a title cannot be judged this way and must not
+    be scored 0 or 1 as if it could."""
+    wa = sig_words(a)
+    if not wa:
+        return None
+    wb = set(sig_words(b))
+    return sum(w in wb for w in wa) / len(wa)
+
+
+def surnames(entry):
+    """Each author's last name, lower case, from a CSL entry or an index record."""
+    out = []
+    for a in entry.get("author") or []:
+        name = a.get("family") or a.get("literal") or a.get("name") or ""
+        if name.strip():
+            out.append(normalise(name).split()[-1])
+    return out
+
+
+def entry_year(entry):
+    parts = ((entry.get("issued") or {}).get("date-parts") or [[None]])[0]
+    return str(parts[0]) if parts and parts[0] else ""
+
+
+def abbreviates(short, long_):
+    """Is `short` an abbreviation of `long_`? "Bull. Math. Biol." abbreviates "Bulletin of
+    Mathematical Biology": each of the short form's words begins a later word of the long
+    one, in order. Journals are cited both ways, and calling that a discrepancy would bury
+    the real ones."""
+    s = re.findall(r"\w+", normalise(short or ""))
+    rest = re.findall(r"\w+", normalise(long_ or ""))
+    i = 0
+    for w in s:
+        while i < len(rest) and not rest[i].startswith(w):
+            i += 1
+        if i == len(rest):
+            return False
+        i += 1
+    return bool(s)
+
+
+def same_container(a, b):
+    a, b = (a or "").strip(), (b or "").strip()
+    if not a or not b:
+        return True
+    return normalise(a) == normalise(b) or abbreviates(a, b) or abbreviates(b, a)
+
+
+def same_pages(a, b):
+    """Page ranges written with any dash and any number of them."""
+    da, db = re.findall(r"\d+", a or ""), re.findall(r"\d+", b or "")
+    return not da or not db or da == db
+
+
+def crossref_record(msg):
+    return {
+        "title": (msg.get("title") or [""])[0],
+        "authors": [normalise(a.get("family") or a.get("name") or "").split()[-1]
+                    for a in msg.get("author") or [] if (a.get("family") or a.get("name") or "").strip()],
+        "year": str(((msg.get("issued") or {}).get("date-parts") or [[None]])[0][0] or ""),
+        "container": (msg.get("container-title") or [""])[0],
+        "volume": msg.get("volume") or "", "issue": msg.get("issue") or "",
+        "pages": msg.get("page") or "", "doi": msg.get("DOI") or "",
+        "type": msg.get("type") or "", "index": "Crossref",
+    }
+
+
+# OpenAlex's primary location is often a repository or aggregator (PubMed, arXiv, HAL, a
+# university eprints site) rather than the journal. That name says where a copy is hosted,
+# not where the work appeared, and comparing a .bib's journal against it invents a
+# discrepancy on open-access papers: CVXPY in JMLR came back as published in "PubMed".
+# Only a real venue is used for the comparison; anything else leaves the journal unknown.
+VENUE_TYPES = ("journal", "conference", "book series", "book-series", "ebook platform")
+
+
+def openalex_record(w):
+    src = (w.get("primary_location") or {}).get("source") or {}
+    if (src.get("type") or "").lower() not in VENUE_TYPES:
+        src = {}
+    bib = w.get("biblio") or {}
+    return {
+        "title": w.get("display_name") or w.get("title") or "",
+        "authors": [normalise((a.get("author") or {}).get("display_name") or "").split()[-1]
+                    for a in w.get("authorships") or [] if (a.get("author") or {}).get("display_name")],
+        "year": str(w.get("publication_year") or ""),
+        "container": src.get("display_name") or "",
+        "volume": bib.get("volume") or "", "issue": bib.get("issue") or "",
+        "pages": "-".join(p for p in (bib.get("first_page"), bib.get("last_page")) if p),
+        "doi": (w.get("doi") or "").replace("https://doi.org/", ""),
+        "type": w.get("type") or "", "index": "OpenAlex",
+    }
+
+
+def is_the_work(entry, rec):
+    """Is this search hit the work the entry describes? The title must overlap AND, when the
+    entry names authors, one surname must appear. Both, because a title alone also matches a
+    companion paper and a surname alone matches everything else a prolific author wrote."""
+    want = surnames(entry)
+    author_ok = not want or not rec["authors"] or bool(set(want) & set(rec["authors"]))
+    ov = title_overlap(entry.get("title"), rec["title"])
+    if ov is None:
+        # No word long enough to carry the comparison: fall back to author and year, and
+        # require both rather than guessing from a title that cannot decide.
+        return author_ok and bool(want) and entry_year(entry) == rec["year"] != ""
+    return ov >= TITLE_WORD_OVERLAP and author_ok
+
+
+def index_lookup(entry):
+    """Find the cited work. Returns (record, how, errors): `record` is None when nothing
+    matched, `how` is "DOI" or "title search", and `errors` names every index that could not
+    answer. An unreachable index is NEVER a miss -- "we could not ask" and "it does not
+    exist" are different answers, and only one of them is about the manuscript."""
+    errors = []
+    doi = (entry.get("DOI") or "").strip()
+    if doi:
+        q = urllib.parse.quote(doi)
+        for url, parse, name in (
+                (f"https://api.crossref.org/works/{q}",
+                 lambda d: crossref_record(d["message"]), "Crossref"),
+                (f"https://api.openalex.org/works/https://doi.org/{q}", openalex_record, "OpenAlex")):
+            try:
+                return parse(get_json(url)), "DOI", errors
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    errors.append(f"{name}: {e}")
+            except (*NETWORK_ERRORS, KeyError) as e:
+                errors.append(f"{name}: {e}")
+        # The DOI resolves nowhere. That is a finding in itself, but not the whole story, so
+        # the title search still runs: a real paper carrying someone else's DOI is a
+        # different (and more common) fault than an invented one.
+    title = entry.get("title") or ""
+    if not title:
+        errors.append("the entry has no title to search for")
+        return None, None, errors
+    for url, parse, name in (
+            (f"https://api.crossref.org/works?rows={SEARCH_HITS}&select=DOI,title,author,issued,"
+             f"container-title,volume,issue,page,type&query.bibliographic={urllib.parse.quote(title)}",
+             lambda d: [crossref_record(m) for m in d["message"]["items"]], "Crossref"),
+            (f"https://api.openalex.org/works?per-page={SEARCH_HITS}&"
+             f"filter=title.search:{urllib.parse.quote(title)}",
+             lambda d: [openalex_record(w) for w in d["results"]], "OpenAlex")):
+        try:
+            for rec in parse(get_json(url)):
+                if is_the_work(entry, rec):
+                    return rec, "title search", errors
+        except (*NETWORK_ERRORS, KeyError) as e:
+            errors.append(f"{name}: {e}")
+    return None, None, errors
+
+
+def compare_metadata(entry, rec):
+    """Every field the bibliography and the index disagree about, worst first, as
+    (field, severity, what the .bib says, what the index says)."""
+    out = []
+    ov = title_overlap(entry.get("title"), rec["title"])
+    if ov is not None and ov < TITLE_WORD_OVERLAP:
+        out.append(("title", "major", entry.get("title") or "", rec["title"]))
+    want = surnames(entry)
+    if want and rec["authors"] and want[0] != rec["authors"][0]:
+        # First author somewhere in the list is an ordering slip; absent altogether is a
+        # different paper's author list.
+        out.append(("first author", "minor" if want[0] in rec["authors"] else "major",
+                    want[0], rec["authors"][0]))
+    year = entry_year(entry)
+    if year and rec["year"] and year != rec["year"]:
+        out.append(("year", "minor", year, rec["year"]))
+    if not same_container(entry.get("container-title"), rec["container"]):
+        out.append(("journal", "minor", entry.get("container-title") or "", rec["container"]))
+    for field, mine, theirs in (("volume", entry.get("volume"), rec["volume"]),
+                                ("issue", entry.get("issue"), rec["issue"])):
+        if mine and theirs and str(mine).strip() != str(theirs).strip():
+            out.append((field, "minor", str(mine), str(theirs)))
+    if not same_pages(entry.get("page"), rec["pages"]):
+        out.append(("pages", "minor", entry.get("page") or "", rec["pages"]))
+    return sorted(out, key=lambda d: d[1] != "major")
+
+
+def verify_one(entry):
+    """The existence verdict for one bibliography entry."""
+    rec, how, errors = index_lookup(entry)
+    out = {"checked": datetime.date.today().isoformat(), "errors": errors,
+           "title": entry.get("title") or "", "doi": entry.get("DOI") or ""}
+    if rec is None:
+        kind = (entry.get("type") or "").lower()
+        out["status"] = "ref-error"
+        if errors:
+            # An index that could not answer makes its silence worthless as evidence. Saying
+            # "not found" here would be the one mistake this whole command exists to prevent.
+            out["why"] = ("an index could not be reached, so finding nothing proves nothing here: "
+                          + "; ".join(errors))
+        elif kind in THINLY_INDEXED:
+            out["why"] = (f"no match, but {kind} entries are often absent from Crossref and "
+                          f"OpenAlex; check this one by hand")
+        else:
+            out["status"] = "ref-not-found"
+            out["why"] = ("neither Crossref nor OpenAlex holds a work with this title and these "
+                          "authors; the reference may be fabricated or badly wrong")
+        return out
+    out["matched_by"], out["record"] = how, rec
+    diffs = compare_metadata(entry, rec)
+    if how == "title search" and entry.get("DOI") and rec["doi"] and \
+            normalise(entry["DOI"]) != normalise(rec["doi"]):
+        diffs.insert(0, ("DOI", "major", entry["DOI"], rec["doi"]))
+    out["differences"] = [{"field": f, "severity": s, "bibliography": a, "index": b}
+                          for f, s, a, b in diffs]
+    major = any(d["severity"] == "major" for d in out["differences"])
+    out["status"] = "ref-mismatch" if major else "ref-inconsistent" if diffs else "ref-ok"
+    return out
+
+
+def cited_keys(insts):
+    """(every cited key, how many citations each one carries) -- the two arguments the
+    existence report needs, derived in one place so they cannot drift apart."""
+    keys = sorted({k for i in insts for k in i["keys"]})
+    return keys, {k: sum(k in i["keys"] for i in insts) for k in keys}
+
+
+def reference_counts(refs, keys):
+    return {s: sum(refs.get(k, {}).get("status") == s for k in keys) for s in REF_STATUSES}
+
+
+def reference_report(refs, keys, cited_by):
+    """The existence findings, worst first. Every line names the key, so each stands alone."""
+    counts = reference_counts(refs, keys)
+    lines = [f"{len(keys)} cited works checked for existence: "
+             + ", ".join(f"{REF_TEXT[s]} {counts[s]}" for s in REF_STATUSES if counts[s])]
+    for s in REF_STATUSES:
+        for k in keys:
+            r = refs.get(k, {})
+            if r.get("status") != s or s == "ref-ok":
+                continue
+            n = cited_by.get(k, 0)
+            head = {"ref-not-found": "REFERENCE NOT FOUND", "ref-mismatch": "WRONG WORK",
+                    "ref-inconsistent": "details differ", "ref-error": "not checked"}[s]
+            lines.append(f"  {head} @{k} ({n} citation{'s' if n != 1 else ''}): "
+                         f"{(r.get('title') or '?')[:90]}")
+            if r.get("why"):
+                lines.append(f"    {r['why']}")
+            for d in r.get("differences", []):
+                lines.append(f"    {d['severity']} - {d['field']}: bibliography "
+                             f"'{str(d['bibliography'])[:70]}' vs {r['record']['index']} "
+                             f"'{str(d['index'])[:70]}'")
+            if r.get("record", {}).get("doi") and s != "ref-inconsistent":
+                lines.append(f"    the index record: https://doi.org/{r['record']['doi']}")
+    return "\n".join(lines)
+
+
+def reference_state(paper, keys, cited_by):
+    """What `check` and `build` say about existence. Silence is not an all-clear: when
+    `verify` has never run, or has not covered every cited work, the line says so."""
+    path = paper.ev / "references.json"
+    if not path.exists():
+        return (f"  references NOT verified for existence: run `referencer.py verify "
+                f"{paper.draft.name}` to check that every cited work is real and correctly described")
+    refs = json.loads(path.read_text())
+    done = [k for k in keys if k in refs]
+    text = reference_report(refs, done, cited_by)
+    undone = [k for k in keys if k not in refs]
+    if undone:
+        text += (f"\n  {len(undone)} cited work{'s' if len(undone) != 1 else ''} never checked for "
+                 f"existence: {', '.join('@' + k for k in undone[:8])}"
+                 + (" ..." if len(undone) > 8 else ""))
+    return "\n".join("  " + l if not l.startswith("  ") else l for l in text.split("\n"))
+
+
+def cmd_verify(paper, args):
+    """Does every cited work exist, and does the bibliography describe it correctly? A
+    separate question from whether its text supports the claim, and separately reported."""
+    insts = paper.instances()
+    entries = paper.bib_entries()
+    keys, cited_by = cited_keys(insts)
+    if args.key:
+        keys = [k for k in keys if k in args.key]
+    paper.ev.mkdir(parents=True, exist_ok=True)
+    path = paper.ev / "references.json"
+    refs = json.loads(path.read_text()) if path.exists() else {}
+    for n, key in enumerate(keys, 1):
+        if key in entries:
+            refs[key] = verify_one(entries[key])
+        else:
+            refs[key] = {"status": "ref-not-found", "checked": datetime.date.today().isoformat(),
+                         "title": "", "doi": "", "errors": [],
+                         "why": "cited in the draft but absent from the bibliography"}
+        log(f"{n}/{len(keys)} {key}: {REF_TEXT[refs[key]['status']]}")
+        path.write_text(json.dumps(refs, indent=1))
+    print(reference_report(refs, keys, cited_by))
+    return 1 if any(refs[k]["status"] in ("ref-not-found", "ref-mismatch") for k in keys) else 0
+
+
 def cmd_fetch(paper, args):
     paper.fulltext.mkdir(parents=True, exist_ok=True)
     insts = paper.instances()
@@ -1733,6 +2065,7 @@ def cmd_check(paper, args):
     retrieve = to_retrieve(paper, insts, results, paper.bib_entries())
     counts, text = summarise(insts, results, stale, paper.log_report, retrieve)
     print(text)
+    print(reference_state(paper, *cited_keys(insts)))
     for w in paper.raw_caption_warnings:
         print(f"  warning: {w}")
     return 1 if counts["error"] else 0
@@ -1751,6 +2084,7 @@ def cmd_build(paper, args):
     counts, text = summarise(insts, results, stale, paper.log_report, retrieve)
     write_html(paper, insts, results, counts, entries, retrieve)
     print(text)
+    print(reference_state(paper, *cited_keys(insts)))
     print(f"verification view: {paper.html_dir / 'manuscript.html'}")
     return 1 if counts["error"] else 0
 
@@ -1791,7 +2125,7 @@ body{background:var(--bg);color:var(--fg);font:16px/1.55 Georgia,serif;max-width
 a{color:inherit}
 a.referencer{text-decoration:none;border-bottom:2px solid;padding:0 .1em}
 """ + "".join(f"a.referencer.{s}{{color:var(--{c});border-color:var(--{c})}}.badge.{s}{{background:var(--{c})}}"
-              for s, c in COLOUR.items()) + """
+              for s, c in {**COLOUR, **REF_COLOUR}.items()) + """
 a.referencer.unchecked,a.referencer.abstract-only{border-bottom-style:dashed}
 a.referencer.doubt::after,a.referencer.retracted::after{content:"\\26A0";font-size:.75em;vertical-align:super;color:var(--error)}
 .badge{color:var(--bg);font:600 .75rem/1 system-ui,sans-serif;padding:.3em .55em;border-radius:.3em;white-space:nowrap}
@@ -1884,6 +2218,52 @@ def key_title(r):
 def cite_link(iid, inlines, classes, title, anchor=""):
     return {"t": "Link", "c": [["", ["referencer"] + classes, [["target", "_blank"], ["title", title]]],
                                inlines, [f"cite/{iid}.html{anchor}", ""]]}
+
+
+def reference_section(paper, insts):
+    """The existence table for index.html. Absent verification is stated, never passed over
+    in silence: a reader must not take a page that says nothing about existence as a page
+    that says the references are real."""
+    keys, cited_by = cited_keys(insts)
+    path = paper.ev / "references.json"
+    if not path.exists():
+        return ("<h2 id=references>Do the cited works exist?</h2><div class=alert>Not checked. Run "
+                f"<code>referencer.py verify {html.escape(paper.draft.name)}</code> to resolve every "
+                "bibliography entry against Crossref and OpenAlex. Until then this page says nothing "
+                "about whether the cited works are real or correctly described.</div>")
+    refs = json.loads(path.read_text())
+    done = [k for k in keys if k in refs]
+    counts = reference_counts(refs, done)
+    tally = " · ".join(f"<span class='badge {s}'>{counts[s]} {REF_TEXT[s]}</span>"
+                       for s in REF_STATUSES if counts[s])
+    rows = []
+    for s in REF_STATUSES:
+        for k in done:
+            r = refs[k]
+            if r["status"] != s:
+                continue
+            detail = html.escape(r["why"]) if r.get("why") else ""
+            if r.get("differences"):
+                detail = "<br>".join(
+                    f"<b>{html.escape(d['field'])}</b> ({d['severity']}): bibliography "
+                    f"<i>{html.escape(str(d['bibliography'])[:90])}</i> vs {html.escape(r['record']['index'])} "
+                    f"<i>{html.escape(str(d['index'])[:90])}</i>" for d in r["differences"])
+            link = (f" <a href='https://doi.org/{html.escape(r['record']['doi'], quote=True)}' target=_blank>"
+                    f"index record</a>" if r.get("record", {}).get("doi") else "")
+            rows.append(f"<tr><td>@{html.escape(k)}</td><td>{html.escape((r.get('title') or '?')[:90])}</td>"
+                        f"<td>{cited_by.get(k, 0)}</td>"
+                        f"<td><span class='badge {s}'>{REF_TEXT[s]}</span></td>"
+                        f"<td class=loc>{detail}{link}</td></tr>")
+    undone = [k for k in keys if k not in refs]
+    gap = (f"<p class=problem>{len(undone)} cited work{'s' if len(undone) != 1 else ''} not checked: "
+           + ", ".join("@" + html.escape(k) for k in undone) + "</p>") if undone else ""
+    return (f"<h2 id=references>Do the cited works exist?</h2>"
+            f"<p class=loc>Each bibliography entry resolved against Crossref and OpenAlex, by DOI where "
+            f"there is one and by title and author otherwise. This is a different question from whether "
+            f"the work supports the claim, and a different answer.</p>"
+            f"<div class=banner>{tally}</div>{gap}"
+            f"<table><tr><th>Key</th><th>Title</th><th>Cites</th><th>Existence</th><th>Detail</th></tr>"
+            + "".join(rows) + "</table>")
 
 
 def write_html(paper, insts, results, counts, entries, retrieve=()):
@@ -1992,6 +2372,7 @@ def write_html(paper, insts, results, counts, entries, retrieve=()):
         f"{paper.draft.stem}: citation evidence",
         f"<h1>Citation evidence</h1><div class=banner>{tally}. "
         f"<a href='manuscript.html'>Manuscript in verification mode</a></div>{fetch}"
+        f"{reference_section(paper, insts)}"
         f"<h2>All citations</h2><table><tr><th>#</th><th>Section</th><th>Citing sentence</th><th>Cites</th><th>Status</th></tr>{rows}</table>"))
 
 
@@ -2198,13 +2579,14 @@ def cmd_keyify(paper, args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["init", "mode", "extract", "fetch", "add", "todo", "find",
-                                        "locate", "record", "check", "build", "worksheet", "assist", "terms", "keyify"])
+                                        "locate", "record", "check", "build", "worksheet", "assist", "terms", "keyify",
+                                        "verify"])
     ap.add_argument("draft")
     ap.add_argument("rest", nargs="*",
                     help="mode: final|verification; add: KEY FILE; find: KEY TERM...; record: KEY ID")
     ap.add_argument("--defaults", help="pandoc defaults file (found from the Makefile if omitted)")
     ap.add_argument("--evidence", help="evidence folder (default: evidence/ next to the draft)")
-    ap.add_argument("--key", action="append", help="restrict fetch/todo to these keys")
+    ap.add_argument("--key", action="append", help="restrict fetch/todo/verify to these keys")
     ap.add_argument("--refresh", action="store_true", help="fetch: download again")
     ap.add_argument("--width", type=int, default=300, help="find: context characters")
     ap.add_argument("--max", type=int, default=8, help="find: maximum hits per term")
@@ -2234,7 +2616,8 @@ def main():
     commands = {"init": cmd_init, "mode": cmd_mode, "extract": cmd_extract, "fetch": cmd_fetch,
                 "add": cmd_add, "todo": cmd_todo, "find": cmd_find, "locate": cmd_locate, "record": cmd_record,
                 "check": cmd_check, "build": cmd_build, "worksheet": cmd_worksheet,
-                "assist": cmd_assist, "terms": cmd_terms, "keyify": cmd_keyify}
+                "assist": cmd_assist, "terms": cmd_terms, "keyify": cmd_keyify,
+                "verify": cmd_verify}
     sys.exit(commands[args.command](paper, args) or 0)
 
 

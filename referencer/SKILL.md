@@ -1,6 +1,6 @@
 ---
 name: referencer
-description: Verify the citations in a manuscript against the full text of every cited work, and show the exact supporting passage for each one. Downloads full texts, records for each citation the verbatim passage that backs the claim, mechanically checks every quote against the downloaded text, and builds a "verification mode" HTML view of the paper in which clicking a citation opens the claim beside the cited passage. A toggle in the draft switches between this view and the normal compiled paper. Use this whenever the user wants citations checked, verified, audited or fact-checked, asks whether a paper really says what the draft claims, wants to find unsupported or mis-attributed citations, prepares a manuscript for submission or review, or mentions the Referencer, verification mode or citation evidence, for pandoc Markdown (`[@key]`) or LaTeX (`\cite{key}`) drafts with a .bib file.
+description: Verify the citations in a manuscript: that every cited work exists and is described correctly, and that its full text supports the claim it is cited for, with the exact supporting passage shown. Downloads full texts, records for each citation the verbatim passage that backs the claim, mechanically checks every quote against the downloaded text, and builds a "verification mode" HTML view of the paper in which clicking a citation opens the claim beside the cited passage. A toggle in the draft switches between this view and the normal compiled paper. Resolves every bibliography entry against Crossref and OpenAlex to catch invented or mis-described references, keeping that separate from the papers it simply could not download. Use this whenever the user wants citations checked, verified, audited or fact-checked, asks whether a paper really says what the draft claims, whether its references are real or may be hallucinated, wants to find unsupported, fabricated or mis-attributed citations, prepares a manuscript for submission or review, or mentions the Referencer, verification mode or citation evidence, for pandoc Markdown (`[@key]`) or LaTeX (`\cite{key}`) drafts with a .bib file.
 ---
 
 # Referencer
@@ -47,6 +47,7 @@ Everything lives in `evidence/` next to the draft:
 | `ledger/<key>.json` | the assessments: one file per cited work | yes, this is the record |
 | `citations.json` | every citation instance with its ID and context | yes |
 | `sources.json`, `missing.md` | where each text came from and which version; what is missing | yes |
+| `references.json` | does each cited work exist, and does the .bib describe it correctly | yes |
 | `fulltext/` | PDFs and extracted text | **no** (copyrighted) |
 | `html/` | the verification view | no (rebuilt in seconds) |
 
@@ -118,7 +119,50 @@ its position in that sentence, and its keys. Editing the sentence changes the ID
 turns the old assessment stale and the citation back to "unchecked". That is deliberate,
 because a changed claim needs re-checking.
 
-### 2. Get the texts
+### 2. Check that the cited works exist
+
+```
+referencer.py verify paper.md [--key KEY]
+```
+
+A citation makes two claims, and the rest of this skill checks only the second: that the
+work **exists and is described correctly**, and that it **says** what the sentence uses it
+for. The download results cannot answer the first, because a fabricated reference and a real
+paper behind a paywall both end as "full text not retrieved" -- the same grey status for an
+invented paper and an unreadable one. `verify` asks the indexes instead. It resolves every
+cited entry against Crossref and OpenAlex, by DOI where there is one and by title and author
+otherwise, compares what the index holds against what the .bib says, and writes
+`evidence/references.json` (tracked in git).
+
+Five verdicts, and the distinction between the first two is the point of the command:
+
+| Status | Meaning |
+|---|---|
+| no such work in any index | neither index holds this title with these authors: possibly invented |
+| a different work | the entry's DOI resolves to another paper, or its title and first author do not match the work found |
+| details differ | the right work, but the journal, volume, issue, pages, year or author order disagree |
+| metadata agrees | found, and everything compared matches |
+| could not be checked | an index was unreachable, or the entry is a type the indexes barely cover |
+
+Run it **before `fetch`**: it is quick, it costs no downloads, and there is no point hunting
+the full text of a paper that does not exist.
+
+**"Could not be checked" is never rounded to "does not exist".** When an index fails to
+answer, finding nothing proves nothing, and the status says so with the error. The same
+applies to books, theses, software, reports and web pages, which Crossref and OpenAlex cover
+poorly: a miss on one of those is reported for the author to check by hand, never as a
+fabrication. An accusation of invention is the most damaging thing this skill can say, so it
+is made only when both indexes answered and neither held the work.
+
+A journal is compared tolerantly, because "Bull. Math. Biol." and "Bulletin of Mathematical
+Biology" are the same journal and flagging that would bury the real findings. OpenAlex often
+names a repository (PubMed, arXiv, HAL) as a work's location rather than its journal, and
+that name is not used for the comparison.
+
+`check` and `build` report whatever `verify` found, and say plainly when it has never run or
+has not covered every cited work. Silence about existence is never an all-clear.
+
+### 3. Get the texts
 
 ```
 referencer.py fetch paper.md
@@ -238,7 +282,7 @@ A citation in a table cell is shown with its whole row as context, since the cel
 ("[3]") claims nothing. Give those terms always. They have institutional access. Assess what is available meanwhile. Books,
 manuals and software are often better handled as `not-a-claim` (below) than chased.
 
-### 3. Assess each citation
+### 4. Assess each citation
 
 ```
 referencer.py todo   paper.md [--key K]           # instances still needing an assessment
@@ -333,7 +377,7 @@ What makes a good assessment:
 - **When unsure, say partial and explain**, rather than rounding up to supported. The point
   is to surface the citations the author should look at.
 
-### 4. Check and build
+### 5. Check and build
 
 ```
 referencer.py check paper.md                      # every quote against its text; exit 1 on error
@@ -350,7 +394,7 @@ file.
 
 ## Reporting to the user
 
-Lead with what needs their attention, worst first: retracted works, doubtful claims,
+Lead with what needs their attention, worst first: references found in no index (a possibly invented work, the worst thing this skill can find), references whose DOI resolves to a different work, retracted works, doubtful claims,
 contradicted, unsupported, partial and secondary-source citations. Give each one the citing
 sentence, the cited work, the passage, and the note. In a group of citations, name the one
 key at fault; the others are fine and should read as fine. **Assume the user reads one item
@@ -361,7 +405,9 @@ settle its claims is on the worksheet too. Say how many texts the licence check 
 or withdrew. Then the abstract-only verdicts. Then give the counts. Say which texts were not the version of
 record (preprints, accepted manuscripts, third-party copies), since page numbers and
 wording can differ. Never summarise as "all citations verified" while any are unchecked,
-abstract-only, or without full text. Say how many of each.
+abstract-only, or without full text. Say how many of each. **Say what `verify` found about existence, or that it
+has not run.** A report that speaks only about support leaves the reader to assume the works are
+real, which is the assumption a fabricated reference depends on.
 
 **When a citation does not support its claim, find the one that does.** Look first at the
 other works the draft already cites, then at the references the cited work itself gives
@@ -374,6 +420,10 @@ these as suggestions. The skill does not edit the manuscript's claims unless ask
 `evidence/html/manuscript.html` for the side-by-side view.
 
 ## Statuses at a glance
+
+Two sets, deliberately kept apart: the six below say whether a work SUPPORTS its claim, and the
+five in step 2 say whether it EXISTS. A citation can be green here and still rest on an entry
+the indexes cannot find, so neither set is read off the other.
 
 Six colours, one per kind of status. In a group such as [3, 5, 8] each number is coloured
 and linked on its own, so one weak citation does not taint the others.
