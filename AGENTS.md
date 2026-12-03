@@ -6,6 +6,8 @@ This repository contains nine research skills: `demonstrator/`, `experiment-repo
 
 `prompts/` contains the prompt each skill was first built from, `shared/` contains common writing references, and `tools/review_viewer.py` supports reviewing evaluation results.
 
+`hooks/` holds Claude Code hooks rather than skills: `hooks/compact-sweep/` is a pre-compact sweep that runs inside `/compact`, with its own README and no dependency on any skill. It is macOS only and installs into `~/.claude/hooks/`.
+
 Evaluations are not part of this repository, because their inputs include unpublished manuscripts and copyrighted papers. Locally, scenario definitions live in each skill's `evals/evals.json`, with input fixtures under `evals/files/`, and the matching `*-workspace/iteration-*/` directories hold evaluation inputs, outputs, feedback, and benchmarks.
 
 ## Build, Test, and Development Commands

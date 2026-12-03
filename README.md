@@ -76,6 +76,25 @@ The link keeps the installed skill in step with the clone, so `git pull` updates
 file (`agents/openai.yaml`). The other skills are linked the same way but rely on their
 `SKILL.md` alone, and have not been tested in Codex.
 
+## Also here: a hook, not a skill
+
+`hooks/compact-sweep/` holds something different in kind. A long Claude Code session
+eventually compacts, and compaction is where work goes missing: files left in the session
+scratchpad, a detached job still running that nothing records, an untracked file in the
+repository. None of it is visible afterwards, because the context that knew about it is
+gone.
+
+Three hooks run a sweep inside `/compact` itself, list what the compaction could strand,
+hand that list to the summariser, save the finished summary as a handoff file, and tell the
+first turn of the next context what to file before it answers anything else. On a typed
+`/compact` the sweep stops the compaction while a detached job has been running for ten
+minutes or more with no line in the project's memory notes, on the rule that a job
+outliving its session should be recorded before it is launched.
+
+It is macOS only, it installs into `~/.claude/hooks/` rather than `~/.claude/skills/`, and
+it has its own README with the `settings.json` snippet. Nothing else in this repository
+depends on it, and it does not depend on the skills.
+
 ## What each skill needs
 
 All the helper scripts need Python 3. Beyond that:
@@ -109,12 +128,16 @@ without them.
 - **The skills edit files.** The Formatter and the Scientific-humanizer change manuscripts in
   place, after saving a `*.before-*` copy when the file is not under git. Use them on a copy, or
   on a file tracked in git, until you know what they do.
+- **The pre-compact sweep can stop a compaction**, by design, and with `onFailure` set to
+  `block` it also stops one when the sweep itself fails. `/compact skip-sweep` always compacts.
+  Set `onFailure` to `continue` until you trust it.
 
 ## Repository layout
 
 Each skill folder holds its `SKILL.md` (the instructions Claude follows), plus `references/`,
 `scripts/` and `assets/` where it has them. `prompts/` contains the prompt each skill was first
-built from, `shared/` the writing guides used by the Scientific-humanizer, and `tools/` a viewer
-for evaluation results. Evaluations are not included, because their inputs contain unpublished
+built from, `shared/` the writing guides used by the Scientific-humanizer, `tools/` a viewer
+for evaluation results, and `hooks/` the Claude Code hooks, which are not skills and install
+elsewhere. Evaluations are not included, because their inputs contain unpublished
 manuscripts and copyrighted papers. `AGENTS.md` has notes for agents working on the skills
 themselves.

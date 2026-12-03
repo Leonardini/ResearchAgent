@@ -1,0 +1,5 @@
+{
+  "_about": "Entries the automatic pre-compact sweep (compact_sweep.py) never lists. tmp_prefixes: names in /private/tmp that belong to the system or to Claude Code itself (sockets, the harness folder, the browser bridge, Acrobat's sandbox). process_patterns: substrings of long-running infrastructure you never want reported, e.g. MCP servers. Add to these lists; never narrow the sweep's own scan.",
+  "tmp_prefixes": ["cc-socks", "claude-", "com.adobe.", "com.apple.", "powerlog", "zeb_def_ipc_", "."],
+  "process_patterns": []
+}
